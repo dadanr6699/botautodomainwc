@@ -4,18 +4,20 @@ const cf = require('../cloudflare');
 const utils = require('../utils');
 const keyboards = require('../keyboards');
 
-async function startAddSubdomain(ctx, zoneId) {
+async function startAddSubdomain(ctx, zoneId, proxied = false) {
   const user = db.getUser(ctx.from.id);
   const zoneRes = await cf.cfRequest(user, 'GET', '', null, zoneId);
   const domain = (zoneRes.success && zoneRes.result) ? zoneRes.result.name : user.selected_zone_name;
 
-  db.setUserState(ctx.from.id, 'awaiting_sub_name', { zoneId, domain });
+  db.setUserState(ctx.from.id, 'awaiting_sub_name', { zoneId, domain, proxied });
+  const modeText = proxied ? '🟠 Proxy Orange (Proxied CDN)' : '⚪ DNS Only (Grey Cloud)';
 
   const text = [
     '✨ <b>Tambah Subdomain (A Record)</b>',
     '',
     '<blockquote>🌐 <b>Domain Target:</b>',
-    `<code>${utils.escapeHtml(domain)}</code></blockquote>`,
+    `<code>${utils.escapeHtml(domain)}</code>`,
+    `☁️ <b>Mode:</b> ${modeText}</blockquote>`,
     '',
     '<blockquote>📝 <b>Instruksi:</b>',
     'Ketik nama host / subdomain yang Anda inginkan.',
@@ -32,19 +34,20 @@ async function startAddSubdomain(ctx, zoneId) {
   }
 }
 
-async function startRandomSubdomain(ctx, zoneId) {
+async function startRandomSubdomain(ctx, zoneId, proxied = false) {
   const user = db.getUser(ctx.from.id);
   const zoneRes = await cf.cfRequest(user, 'GET', '', null, zoneId);
   const domain = (zoneRes.success && zoneRes.result) ? zoneRes.result.name : user.selected_zone_name;
 
   const randomSub = utils.randomStr(4);
-  db.setUserState(ctx.from.id, 'awaiting_sub_ip', { zoneId, domain, sub: randomSub });
+  db.setUserState(ctx.from.id, 'awaiting_sub_ip', { zoneId, domain, sub: randomSub, proxied });
 
   const text = [
     '🎲 <b>Subdomain Acak Dibuat!</b>',
     '',
     '<blockquote>🌐 <b>Subdomain:</b>',
-    `<code>${randomSub}.${utils.escapeHtml(domain)}</code></blockquote>`,
+    `<code>${randomSub}.${utils.escapeHtml(domain)}</code>`,
+    `☁️ <b>Mode:</b> ${proxied ? '🟠 Proxy Orange (Proxied CDN)' : '⚪ DNS Only (Grey Cloud)'}</blockquote>`,
     '',
     '<blockquote>📍 <b>IP Target:</b>',
     'Kirimkan alamat <b>IPv4 Publik</b> VPS / Server Anda.</blockquote>',
@@ -79,13 +82,14 @@ async function handleSubNameInput(ctx, user, subName) {
     );
   }
 
-  db.setUserState(ctx.from.id, 'awaiting_sub_ip', { zoneId, domain, sub: cleanSub });
+  db.setUserState(ctx.from.id, 'awaiting_sub_ip', { zoneId, domain, sub: cleanSub, proxied: !!tempData.proxied });
 
   const text = [
     '✨ <b>Tambah Subdomain (A Record)</b>',
     '',
     '<blockquote>🌐 <b>Subdomain Terpilih:</b>',
-    `<code>${cleanSub}.${utils.escapeHtml(domain)}</code></blockquote>`,
+    `<code>${cleanSub}.${utils.escapeHtml(domain)}</code>`,
+    `☁️ <b>Mode:</b> ${tempData.proxied ? '🟠 Proxy Orange (Proxied CDN)' : '⚪ DNS Only (Grey Cloud)'}</blockquote>`,
     '',
     '<blockquote>📍 <b>IP Target:</b>',
     'Kirimkan alamat <b>IPv4 Publik</b> VPS / Server Anda.',
@@ -131,6 +135,9 @@ async function handleSubIpInput(ctx, user, targetIp) {
   }
 
   const fqdn = `${sub}.${domain}`;
+  const proxied = !!tempData.proxied;
+  const ttl = proxied ? 1 : 120;
+  const proxyLabel = proxied ? '🟠 Proxy Orange (Proxied CDN)' : '⚪ DNS Only (Grey Cloud)';
   const waitMsg = await ctx.reply(`⏳ <i>Memeriksa DNS record untuk <code>${fqdn}</code>...</i>`, { parse_mode: 'HTML' });
 
   const findRes = await cf.findRecord(user, zoneId, fqdn, 'A');
@@ -142,7 +149,8 @@ async function handleSubIpInput(ctx, user, targetIp) {
       sub,
       ip: cleanIp,
       recordId: oldRec.id,
-      oldIp: oldRec.content
+      oldIp: oldRec.content,
+      proxied
     });
 
     const confirmText = [
@@ -150,7 +158,8 @@ async function handleSubIpInput(ctx, user, targetIp) {
       '',
       '<blockquote>🌐 <b>Hostname:</b> <code>' + utils.escapeHtml(fqdn) + '</code>',
       '📌 <b>IP Saat Ini:</b> <code>' + oldRec.content + '</code>',
-      '📍 <b>IP Baru:</b> <code>' + cleanIp + '</code></blockquote>',
+      '📍 <b>IP Baru:</b> <code>' + cleanIp + '</code>',
+      '☁️ <b>Mode:</b> ' + proxyLabel + '</blockquote>',
       '',
       '<i>Record sudah terdaftar di Cloudflare. Apakah Anda ingin menimpa (overwrite) IP record ini?</i>'
     ].join('\n');
@@ -164,7 +173,7 @@ async function handleSubIpInput(ctx, user, targetIp) {
   }
 
   // Not exists, create immediately
-  const crRes = await cf.createRecord(user, zoneId, fqdn, cleanIp, 'A', false, 120);
+  const crRes = await cf.createRecord(user, zoneId, fqdn, cleanIp, 'A', proxied, ttl);
   db.clearUserState(ctx.from.id);
 
   if (crRes.success) {
@@ -174,13 +183,13 @@ async function handleSubIpInput(ctx, user, targetIp) {
       '<blockquote>🌐 <b>Hostname:</b> <code>' + utils.escapeHtml(fqdn) + '</code>',
       '📍 <b>IP Target:</b> <code>' + cleanIp + '</code>',
       '🆔 <b>Record ID:</b> <code>' + crRes.record.id + '</code>',
-      '☁️ <b>Proxy Status:</b> DNS Only (Grey Cloud)</blockquote>',
+      '☁️ <b>Proxy Status:</b> ' + proxyLabel + '</blockquote>',
       '',
       '<i>Subdomain siap digunakan untuk tunneling / VPN / server Anda!</i>'
     ].join('\n');
 
     const kb = Markup.inlineKeyboard([
-      [Markup.button.callback('✨ Tambah Subdomain Lagi', `dom_add_sub:${zoneId}`)],
+      [Markup.button.callback('✨ Tambah Subdomain Lagi', `dom_add_sub:${zoneId}:${proxied ? 1 : 0}`)],
       [Markup.button.callback('↩️ Dashboard Utama', 'menu_home')]
     ]);
 
@@ -200,9 +209,11 @@ async function handleOverwriteDns(ctx) {
   const user = db.getUser(ctx.from.id);
   const tempData = user.temp_data ? JSON.parse(user.temp_data) : {};
   const { zoneId, domain, sub, ip, recordId } = tempData;
+  const proxied = !!tempData.proxied;
+  const ttl = proxied ? 1 : 120;
 
   const fqdn = `${sub}.${domain}`;
-  const upRes = await cf.updateRecord(user, zoneId, recordId, fqdn, ip, 'A', false, 120);
+  const upRes = await cf.updateRecord(user, zoneId, recordId, fqdn, ip, 'A', proxied, ttl);
   db.clearUserState(ctx.from.id);
 
   if (upRes.success) {
@@ -212,13 +223,13 @@ async function handleOverwriteDns(ctx) {
       '<blockquote>🌐 <b>Hostname:</b> <code>' + utils.escapeHtml(fqdn) + '</code>',
       '📍 <b>IP Target:</b> <code>' + ip + '</code>',
       '🆔 <b>Record ID:</b> <code>' + recordId + '</code>',
-      '☁️ <b>Proxy Status:</b> DNS Only (Grey Cloud)</blockquote>',
+      '☁️ <b>Proxy Status:</b> ' + (proxied ? '🟠 Proxy Orange (Proxied CDN)' : '⚪ DNS Only (Grey Cloud)') + '</blockquote>',
       '',
       '<i>Alamat IP berhasil diperbarui secara langsung di Cloudflare.</i>'
     ].join('\n');
 
     const kb = Markup.inlineKeyboard([
-      [Markup.button.callback('✨ Buat Subdomain Baru', `dom_add_sub:${zoneId}`)],
+      [Markup.button.callback('✨ Buat Subdomain Baru', `dom_add_sub:${zoneId}:${proxied ? 1 : 0}`)],
       [Markup.button.callback('↩️ Dashboard Utama', 'menu_home')]
     ]);
 

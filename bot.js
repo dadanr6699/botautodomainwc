@@ -178,7 +178,7 @@ bot.command('help', async (ctx) => {
     '<blockquote>• /start atau /menu — Buka dashboard utama',
     '• /key [email] [api_key] — Login Global API Key',
     '• /domains — Pilih domain / zone aktif',
-    '• /records — Lihat daftar DNS A records',
+    '• /records — Kelola DNS A records (detail, edit nama/IP, proxy, hapus)',
     '• /tunnels — Kelola Setting Wildcard & SSL',
     '• /deltunnel — Hapus domain wildcard',
     '• /ip — Cek IP publik VPS (Herza)',
@@ -312,14 +312,14 @@ bot.action('menu_quick_random', async (ctx) => {
 });
 
 
-bot.action(/^dom_add_sub:(.+)$/, async (ctx) => {
+bot.action(/^dom_add_sub:([^:]+)(?::([01]))?$/, async (ctx) => {
   await ctx.answerCbQuery();
-  return dns.startAddSubdomain(ctx, ctx.match[1]);
+  return dns.startAddSubdomain(ctx, ctx.match[1], ctx.match[2] === '1');
 });
 
-bot.action(/^dom_rand_sub:(.+)$/, async (ctx) => {
+bot.action(/^dom_rand_sub:([^:]+)(?::([01]))?$/, async (ctx) => {
   await ctx.answerCbQuery();
-  return dns.startRandomSubdomain(ctx, ctx.match[1]);
+  return dns.startRandomSubdomain(ctx, ctx.match[1], ctx.match[2] === '1');
 });
 
 bot.action('do_overwrite_dns', async (ctx) => {
@@ -344,6 +344,18 @@ bot.action(/^rec_del:(.+)$/, async (ctx) => {
 
 bot.action(/^rec_dodel:(.+)$/, async (ctx) => {
   return records.executeDeleteRecord(ctx, ctx.match[1]);
+});
+
+bot.action(/^rec_edit_name:(.+)$/, async (ctx) => {
+  return records.startEditName(ctx, ctx.match[1]);
+});
+
+bot.action(/^rec_edit_ip:(.+)$/, async (ctx) => {
+  return records.startEditIp(ctx, ctx.match[1]);
+});
+
+bot.action(/^rec_toggle_proxy:(.+)$/, async (ctx) => {
+  return records.toggleProxy(ctx, ctx.match[1]);
 });
 
 bot.action(/^dom_tunnels:(.+)$/, async (ctx) => {
@@ -475,6 +487,12 @@ bot.on('text', async (ctx) => {
     }
     case 'awaiting_sub_ip': {
       return dns.handleSubIpInput(ctx, user, text);
+    }
+    case 'awaiting_edit_name': {
+      return records.handleEditNameInput(ctx, user, text);
+    }
+    case 'awaiting_edit_ip': {
+      return records.handleEditIpInput(ctx, user, text);
     }
     case 'awaiting_tunnel_host': {
       return tunnel.handleTunnelHostInput(ctx, user, text);

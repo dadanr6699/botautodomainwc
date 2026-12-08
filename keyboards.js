@@ -14,8 +14,11 @@ function homeMenuKeyboard(selectedZone = null) {
       Markup.button.callback(`💎 Domain: ${selectedZone.name}`, `select_zone:${selectedZone.id}`)
     ]);
     rows.push([
-      Markup.button.callback('✨ Buat Subdomain', `dom_add_sub:${selectedZone.id}`),
-      Markup.button.callback('📋 Records DNS', `dom_records:${selectedZone.id}:0`)
+      Markup.button.callback('⚪ Tambah DNS Only', `dom_add_sub:${selectedZone.id}:0`),
+      Markup.button.callback('🟠 Tambah Proxy Orange', `dom_add_sub:${selectedZone.id}:1`)
+    ]);
+    rows.push([
+      Markup.button.callback('📋 Kelola Records (Edit/Hapus)', `dom_records:${selectedZone.id}:0`)
     ]);
     rows.push([
       Markup.button.callback('⚡ Setting Wildcard', `dom_tunnels:${selectedZone.id}`),
@@ -64,8 +67,11 @@ function zoneSelectKeyboard(zones, selectedZoneId = null) {
 function zoneDetailKeyboard(zoneId) {
   return Markup.inlineKeyboard([
     [
-      Markup.button.callback('✨ Buat Subdomain', `dom_add_sub:${zoneId}`),
-      Markup.button.callback('📋 Records DNS', `dom_records:${zoneId}:0`)
+      Markup.button.callback('⚪ Tambah DNS Only', `dom_add_sub:${zoneId}:0`),
+      Markup.button.callback('🟠 Tambah Proxy Orange', `dom_add_sub:${zoneId}:1`)
+    ],
+    [
+      Markup.button.callback('📋 Kelola Records (Edit/Hapus)', `dom_records:${zoneId}:0`)
     ],
     [
       Markup.button.callback('⚡ Setting Wildcard', `dom_tunnels:${zoneId}`),

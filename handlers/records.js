@@ -33,7 +33,7 @@ async function showRecords(ctx, zoneId, page = 0) {
   if (records.length === 0) {
     textLines.push('<i>Belum ada A Record yang dibuat pada domain ini.</i>');
   } else {
-    textLines.push('<i>Pilih record di bawah untuk melihat detail atau menghapus:</i>');
+    textLines.push('<i>Pilih record untuk melihat detail, edit nama/IP, ubah proxy, atau hapus:</i>');
   }
 
   const buttons = [];
@@ -61,8 +61,8 @@ async function showRecords(ctx, zoneId, page = 0) {
   }
 
   buttons.push([
-    Markup.button.callback('✨ Tambah Record', `dom_add_sub:${zoneId}`),
-    Markup.button.callback('↩️ Menu Domain', `select_zone:${zoneId}`)
+    Markup.button.callback('⚪ Tambah DNS Only', `dom_add_sub:${zoneId}:0`),
+    Markup.button.callback('🟠 Tambah Proxy Orange', `dom_add_sub:${zoneId}:1`)
   ]);
 
   const kb = Markup.inlineKeyboard(buttons);
@@ -98,6 +98,11 @@ async function showRecordDetail(ctx, recordId) {
   ].join('\n');
 
   const kb = Markup.inlineKeyboard([
+    [
+      Markup.button.callback('✏️ Edit Nama', `rec_edit_name:${r.id}`),
+      Markup.button.callback('✏️ Edit IP', `rec_edit_ip:${r.id}`)
+    ],
+    [Markup.button.callback(r.proxied ? '⚪ Matikan Proxy (DNS Only)' : '🟠 Aktifkan Proxy Orange', `rec_toggle_proxy:${r.id}`)],
     [Markup.button.callback('🗑️ Hapus Record Ini', `rec_del:${r.id}`)],
     [Markup.button.callback('↩️ Kembali ke Daftar', `dom_records:${zoneId}:0`)]
   ]);
@@ -144,9 +149,163 @@ async function executeDeleteRecord(ctx, recordId) {
   }
 }
 
+async function startEditName(ctx, recordId) {
+  const user = db.getUser(ctx.from.id);
+  const zoneId = user.selected_zone_id;
+  if (!zoneId) return ctx.answerCbQuery('Pilih domain terlebih dahulu!', { show_alert: true });
+  const res = await cf.cfRequest(user, 'GET', `/dns_records/${recordId}`, null, zoneId);
+  if (!res.success || !res.result) {
+    return ctx.answerCbQuery('Record tidak ditemukan atau sudah dihapus!', { show_alert: true });
+  }
+  const r = res.result;
+  db.setUserState(ctx.from.id, 'awaiting_edit_name', { zoneId, recordId, domain: user.selected_zone_name });
+  await ctx.answerCbQuery();
+  return ctx.reply(
+    [
+      '✏️ <b>Edit Nama DNS Record</b>',
+      '',
+      '<blockquote>🌐 <b>Nama Saat Ini:</b>',
+      `<code>${utils.escapeHtml(r.name)}</code></blockquote>`,
+      '',
+      '<i>Ketik nama baru (boleh subdomain singkat atau nama lengkap).</i>',
+      `<i>Contoh: <code>vpn</code> atau <code>vpn.${utils.escapeHtml(user.selected_zone_name)}</code></i>`
+    ].join('\n'),
+    { parse_mode: 'HTML', ...require('../keyboards').cancelKeyboard() }
+  );
+}
+
+async function handleEditNameInput(ctx, user, text) {
+  const tempData = user.temp_data ? JSON.parse(user.temp_data) : {};
+  const { zoneId, recordId } = tempData;
+  const domain = tempData.domain || user.selected_zone_name;
+  const backKb = require('../keyboards').cancelKeyboard();
+
+  let fqdn = text.trim().toLowerCase().replace(/\.$/, '');
+  if (!fqdn) return ctx.reply('⚠️ Nama tidak boleh kosong.', { parse_mode: 'HTML', ...backKb });
+  if (fqdn !== domain && !fqdn.endsWith('.' + domain)) fqdn = `${fqdn}.${domain}`;
+  if (!utils.isValidSubdomain(fqdn)) {
+    return ctx.reply('⚠️ <b>Format nama tidak valid!</b>\nHanya huruf kecil, angka, titik, dan strip.', { parse_mode: 'HTML', ...backKb });
+  }
+
+  const cur = await cf.cfRequest(user, 'GET', `/dns_records/${recordId}`, null, zoneId);
+  if (!cur.success || !cur.result) {
+    db.clearUserState(ctx.from.id);
+    return ctx.reply('❌ Record tidak ditemukan atau sudah dihapus.', { parse_mode: 'HTML', ...backKb });
+  }
+  const r = cur.result;
+  if (r.name.toLowerCase() === fqdn) {
+    db.clearUserState(ctx.from.id);
+    return ctx.reply('ℹ️ Nama tidak berubah.', { parse_mode: 'HTML' });
+  }
+
+  const dup = await cf.findRecord(user, zoneId, fqdn, 'A');
+  if (dup.success && dup.record && dup.record.id !== recordId) {
+    return ctx.reply(`⚠️ <code>${utils.escapeHtml(fqdn)}</code> sudah dipakai record lain.\nKirim nama lain atau /cancel.`, { parse_mode: 'HTML', ...backKb });
+  }
+
+  const up = await cf.updateRecord(user, zoneId, recordId, fqdn, r.content, 'A', !!r.proxied, r.ttl);
+  db.clearUserState(ctx.from.id);
+  if (!up.success) {
+    return ctx.reply(`❌ <b>Gagal edit nama:</b>\n<code>${utils.escapeHtml(up.error)}</code>`, { parse_mode: 'HTML', ...backKb });
+  }
+  return ctx.reply(
+    `✅ <b>Nama record diperbarui!</b>\n\n<blockquote><code>${utils.escapeHtml(r.name)}</code> ➔ <code>${utils.escapeHtml(fqdn)}</code></blockquote>`,
+    {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard([
+        [Markup.button.callback('📋 Detail Record', `rec_view:${recordId}`)],
+        [Markup.button.callback('↩️ Daftar Records', `dom_records:${zoneId}:0`)]
+      ])
+    }
+  );
+}
+
+async function startEditIp(ctx, recordId) {
+  const user = db.getUser(ctx.from.id);
+  const zoneId = user.selected_zone_id;
+  if (!zoneId) return ctx.answerCbQuery('Pilih domain terlebih dahulu!', { show_alert: true });
+  const res = await cf.cfRequest(user, 'GET', `/dns_records/${recordId}`, null, zoneId);
+  if (!res.success || !res.result) {
+    return ctx.answerCbQuery('Record tidak ditemukan atau sudah dihapus!', { show_alert: true });
+  }
+  const r = res.result;
+  db.setUserState(ctx.from.id, 'awaiting_edit_ip', { zoneId, recordId });
+  await ctx.answerCbQuery();
+  return ctx.reply(
+    [
+      '✏️ <b>Edit IP DNS Record</b>',
+      '',
+      '<blockquote>🌐 <b>Hostname:</b>',
+      `<code>${utils.escapeHtml(r.name)}</code>`,
+      `📍 <b>IP Saat Ini:</b> <code>${r.content}</code></blockquote>`,
+      '',
+      '<i>Ketik alamat IPv4 publik baru.</i>',
+      '<i>Contoh: <code>103.25.44.12</code></i>'
+    ].join('\n'),
+    { parse_mode: 'HTML', ...require('../keyboards').cancelKeyboard() }
+  );
+}
+
+async function handleEditIpInput(ctx, user, text) {
+  const tempData = user.temp_data ? JSON.parse(user.temp_data) : {};
+  const { zoneId, recordId } = tempData;
+  const cleanIp = text.trim();
+  const backKb = require('../keyboards').cancelKeyboard();
+
+  if (!utils.isValidIPv4(cleanIp) || utils.isPrivateIPv4(cleanIp)) {
+    return ctx.reply('⚠️ <b>IPv4 publik tidak valid!</b>\nKirim ulang IP yang benar atau /cancel.', { parse_mode: 'HTML', ...backKb });
+  }
+
+  const cur = await cf.cfRequest(user, 'GET', `/dns_records/${recordId}`, null, zoneId);
+  if (!cur.success || !cur.result) {
+    db.clearUserState(ctx.from.id);
+    return ctx.reply('❌ Record tidak ditemukan atau sudah dihapus.', { parse_mode: 'HTML', ...backKb });
+  }
+  const r = cur.result;
+  const up = await cf.updateRecord(user, zoneId, recordId, r.name, cleanIp, 'A', !!r.proxied, r.ttl);
+  db.clearUserState(ctx.from.id);
+  if (!up.success) {
+    return ctx.reply(`❌ <b>Gagal edit IP:</b>\n<code>${utils.escapeHtml(up.error)}</code>`, { parse_mode: 'HTML', ...backKb });
+  }
+  return ctx.reply(
+    `✅ <b>IP record diperbarui!</b>\n\n<blockquote>🌐 <code>${utils.escapeHtml(r.name)}</code>\n📍 <code>${r.content}</code> ➔ <code>${cleanIp}</code></blockquote>`,
+    {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard([
+        [Markup.button.callback('📋 Detail Record', `rec_view:${recordId}`)],
+        [Markup.button.callback('↩️ Daftar Records', `dom_records:${zoneId}:0`)]
+      ])
+    }
+  );
+}
+
+async function toggleProxy(ctx, recordId) {
+  const user = db.getUser(ctx.from.id);
+  const zoneId = user.selected_zone_id;
+  if (!zoneId) return ctx.answerCbQuery('Pilih domain terlebih dahulu!', { show_alert: true });
+  const cur = await cf.cfRequest(user, 'GET', `/dns_records/${recordId}`, null, zoneId);
+  if (!cur.success || !cur.result) {
+    return ctx.answerCbQuery('Record tidak ditemukan atau sudah dihapus!', { show_alert: true });
+  }
+  const r = cur.result;
+  const proxied = !r.proxied;
+  const ttl = proxied ? 1 : 120;
+  const up = await cf.updateRecord(user, zoneId, recordId, r.name, r.content, 'A', proxied, ttl);
+  if (!up.success) {
+    return ctx.answerCbQuery(`❌ Gagal: ${up.error}`, { show_alert: true });
+  }
+  await ctx.answerCbQuery(proxied ? '🟠 Proxy Orange aktif' : '⚪ DNS Only aktif');
+  return showRecordDetail(ctx, recordId);
+}
+
 module.exports = {
   showRecords,
   showRecordDetail,
   confirmDeleteRecord,
-  executeDeleteRecord
+  executeDeleteRecord,
+  startEditName,
+  handleEditNameInput,
+  startEditIp,
+  handleEditIpInput,
+  toggleProxy
 };
